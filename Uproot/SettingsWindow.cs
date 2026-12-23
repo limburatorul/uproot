@@ -26,7 +26,7 @@ public sealed class SettingsWindow : GlassWindow
             Settings.ShowSystem, v => Settings.ShowSystem = v);
 
         Section("Updates");
-        Option("Check for updates automatically", "A few seconds after Uproot opens, then every hour while it's open.", Settings.AutoUpdate, v => Settings.AutoUpdate = v);
+        if (!Updater.Store) Option("Check for updates automatically", "A few seconds after Uproot opens, then every hour while it's open.", Settings.AutoUpdate, v => Settings.AutoUpdate = v);
         var result = Dim("");
         var check = MakeButton("Check now", false, async (s, _) =>
         {
@@ -132,7 +132,7 @@ public sealed class SettingsWindow : GlassWindow
 
     public static void Start(string exe, string args)
     {
-        try { Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false }); }
+        try { Uninstaller.Start(exe, args, System.IO.Path.GetDirectoryName(exe)!).Dispose(); } // outside the Store copy's package
         catch (System.ComponentModel.Win32Exception) { } // gone since the card was read
     }
 }

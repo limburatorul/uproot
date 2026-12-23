@@ -78,23 +78,88 @@ public static class Uninstaller
             Process process;
             try
             {
-                process = Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = false, WorkingDirectory = WorkingFolder(file) })!;
+                process = Start(file, args, WorkingFolder(file));
             }
             catch (Win32Exception ex) { return new(false, $"Couldn't start {Path.GetFileName(file)}: {ex.Message}"); }
             // ponytail: a child started in the first instant, before the process joins the job, isn't waited for; the
             // registry check below still catches the end of the uninstall.
-            AssignProcessToJobObject(job, process.Handle);
+            if (!Updater.Store) AssignProcessToJobObject(job, process.Handle);
+            // The Store copy's uninstaller runs outside the package, and its children leave any job Uproot makes:
+            // they are followed by parent id instead.
+            var tree = new HashSet<int> { process.Id };
 
             DateTime? goneSince = null;
             while (!stopWaiting.IsCancellationRequested)
             {
-                if (ActiveProcesses(job) == 0 && process.HasExited) break;
+                if (Updater.Store ? !Alive(tree) : ActiveProcesses(job) == 0 && process.HasExited) break;
                 if (!Inventory.StillThere(app)) { goneSince ??= DateTime.UtcNow; if (DateTime.UtcNow - goneSince > TimeSpan.FromSeconds(4)) break; }
                 try { await Task.Delay(400, stopWaiting); } catch (OperationCanceledException) { }
             }
             return new(!Inventory.StillThere(app), null);
         }
         finally { CloseHandle(job); } // no KILL_ON_JOB_CLOSE: whatever it left running (a browser) keeps running
+    }
+
+    /// <summary>
+    /// Starts a program as the website copy does. The Store copy starts it outside its package (desktop app breakaway):
+    /// inside, an uninstaller's or a sister app's writes to AppData and HKCU would land in Uproot's private copy of
+    /// them and never reach the real ones.
+    /// </summary>
+    internal static Process Start(string file, string args, string workingFolder)
+    {
+        if (!Updater.Store) return Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = false, WorkingDirectory = workingFolder })!;
+        IntPtr size = IntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+        IntPtr list = Marshal.AllocHGlobal(size), policy = Marshal.AllocHGlobal(sizeof(int));
+        bool initialized = false;
+        try
+        {
+            // PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE. Measured 27.11.2026 in a registered package: 0x01
+            // puts the program and its children outside; 0x04 (BREAKAWAY_OVERRIDE) left their AppData writes virtualized.
+            Marshal.WriteInt32(policy, 0x01);
+            initialized = InitializeProcThreadAttributeList(list, 1, 0, ref size);
+            if (!initialized || !UpdateProcThreadAttribute(list, 0, 0x00020012 /* PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY */, policy, sizeof(int), IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception();
+            var info = new StartupInfoEx { StartupInfo = new StartupInfo { cb = Marshal.SizeOf<StartupInfoEx>() }, AttributeList = list };
+            if (!CreateProcess(null, new System.Text.StringBuilder($"\"{file}\" {args}"), IntPtr.Zero, IntPtr.Zero, false,
+                    0x00080000 | 0x00000004 /* EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED */, IntPtr.Zero, workingFolder, ref info, out var started))
+                throw new Win32Exception();
+            var process = Process.GetProcessById(started.ProcessId); // still suspended, so it can't be gone yet
+            ResumeThread(started.Thread);
+            CloseHandle(started.Thread);
+            CloseHandle(started.Process);
+            return process;
+        }
+        finally
+        {
+            if (initialized) DeleteProcThreadAttributeList(list);
+            Marshal.FreeHGlobal(list);
+            Marshal.FreeHGlobal(policy);
+        }
+    }
+
+    /// <summary>Adds the processes started by any process in the tree, including those whose parent has already exited
+    /// (an uninstaller that hands off to a copy of itself), then says whether any of them still runs.</summary>
+    // ponytail: ids of exited processes stay in the tree, so one reused by an unrelated process is waited for too.
+    private static bool Alive(HashSet<int> tree)
+    {
+        var running = new List<(int Id, int Parent)>();
+        IntPtr snapshot = CreateToolhelp32Snapshot(2 /* TH32CS_SNAPPROCESS */, 0);
+        if (snapshot == new IntPtr(-1)) return true; // can't tell: keep waiting, the registry check still ends it
+        try
+        {
+            var entry = new ProcessEntry { Size = Marshal.SizeOf<ProcessEntry>() };
+            for (bool more = Process32First(snapshot, ref entry); more; more = Process32Next(snapshot, ref entry))
+                running.Add((entry.ProcessId, entry.ParentProcessId));
+        }
+        finally { CloseHandle(snapshot); }
+        for (bool grew = true; grew;)
+        {
+            grew = false;
+            foreach (var p in running)
+                if (tree.Contains(p.Parent) && tree.Add(p.Id)) grew = true;
+        }
+        return running.Any(p => tree.Contains(p.Id));
     }
 
     private static string WorkingFolder(string file) =>
@@ -118,4 +183,45 @@ public static class Uninstaller
     private static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out BasicAccounting info, int length, IntPtr returned);
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int cb;
+        public string? Reserved, Desktop, Title;
+        public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+        public short ShowWindow, Reserved2Size;
+        public IntPtr Reserved2, StdInput, StdOutput, StdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx { public StartupInfo StartupInfo; public IntPtr AttributeList; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returnSize);
+    [DllImport("kernel32.dll")]
+    private static extern void DeleteProcThreadAttributeList(IntPtr list);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateProcess(string? application, System.Text.StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes,
+        bool inheritHandles, uint flags, IntPtr environment, string? folder, ref StartupInfoEx info, out ProcessInformation started);
+    [DllImport("kernel32.dll")]
+    private static extern uint ResumeThread(IntPtr thread);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry
+    {
+        public int Size, Usage, ProcessId;
+        public IntPtr DefaultHeapId;
+        public int ModuleId, Threads, ParentProcessId, BasePriority, Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string ExeFile;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint flags, int processId);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Process32First(IntPtr snapshot, ref ProcessEntry entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry entry);
 }

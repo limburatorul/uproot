@@ -29,7 +29,7 @@ public partial class App : Application
         // the portable exe stays unknown to them too.
         if (!Updater.Portable) new Thread(() =>
         {
-            try { Ecosystem.WriteCard(Environment.ProcessPath ?? "", Updater.Current); }
+            try { Ecosystem.WriteCard(Updater.Exe, Updater.Current); }
             catch (Exception ex) { AppLog.Write($"Couldn't write the app card: {ex.Message}"); }
         }) { IsBackground = true, Priority = ThreadPriority.Lowest }.Start();
     }

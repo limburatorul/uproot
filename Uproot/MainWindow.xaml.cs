@@ -481,6 +481,7 @@ public partial class MainWindow : Window
 
     private async Task<string> CheckNow()
     {
+        if (Updater.Store) return "The Microsoft Store keeps Uproot up to date.";
         try
         {
             var release = await Updater.Check(manual: true);

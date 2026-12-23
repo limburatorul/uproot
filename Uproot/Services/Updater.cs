@@ -28,7 +28,18 @@ public static class Updater
     /// put a new copy in Program Files and restarted the old portable one, which then offered the same update
     /// again for ever; a portable copy is replaced by the release's portable exe instead.
     /// </summary>
-    public static bool Portable => !File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+    public static bool Portable => !Store && !File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+
+    /// <summary>The Microsoft Store copy: the Store updates it, and others start it through its alias, because the
+    /// package folder is renamed with every version.</summary>
+    public static readonly bool Store = Packaged();
+    public static string Exe => Store
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "Uproot.exe")
+        : Environment.ProcessPath ?? "";
+
+    private static bool Packaged() { int length = 0; return GetCurrentPackageFullName(ref length, null) != 15700; } // APPMODEL_ERROR_NO_PACKAGE
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetCurrentPackageFullName(ref int length, System.Text.StringBuilder? name);
 
     public static Version Current => typeof(Updater).Assembly.GetName().Version is { } v ? new Version(v.Major, v.Minor, v.Build) : new Version(0, 0, 0);
     private static string? _dismissed; // tag the user said "Later" to; deliberately not persisted
@@ -48,6 +59,7 @@ public static class Updater
     /// itself failed (see Failed).</summary>
     public static async Task<Release?> Check(bool manual)
     {
+        if (Store) return null;
         var release = await Latest();
         if (release == null) return null;
         if (release.Version <= Current) return null;

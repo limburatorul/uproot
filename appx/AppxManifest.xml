@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Microsoft Store package. msix.ps1 fills ${...} and packs it with dist\app (installer\build.ps1 -SkipInstaller).
+     Uproot is an uninstaller: removing what an app left means deleting its keys in HKCU\Software, so those writes must
+     be real. Excluded from write virtualization, and nothing else:
+     - HKCU\Software: the leftover keys the user picks (exported to a .reg backup first), Uproot's own settings
+       (HKCU\Software\Uproot), and Uninstall entries under HKCU;
+     - %APPDATA%\ProtagonistLabs: Uproot's log and .reg backups, and the ecosystem card the sister apps read. The card
+       names the alias below, not the package folder, which is renamed with every version (Updater.Exe).
+     Folders in AppData that the user picks go to the Recycle Bin; deleting existing files is never virtualized.
+     The apps' own uninstallers, and sister apps opened from Uproot, start outside the package (desktop app breakaway,
+     Uninstaller.Start), so they run exactly as they would from the Start menu.
+     The exclusions exist from Windows 11 on, hence MinVersion 10.0.22000.
+     allowElevation: Uproot.exe asks for administrator rights at launch (requireAdministrator), as the website copy does:
+     most uninstallers, and every leftover in Program Files, ProgramData and HKLM, need them. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 desktop virtualization rescap">
+  <Identity Name="${IDENTITY}" Publisher="${PUBLISHER}" Version="${VERSION}" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>${DISPLAY_NAME}</DisplayName>
+    <PublisherDisplayName>${PUBLISHER_DISPLAY}</PublisherDisplayName>
+    <Description>Uninstalls Windows apps, with what they leave behind.</Description>
+    <Logo>assets\StoreLogo.png</Logo>
+    <virtualization:FileSystemWriteVirtualization>
+      <virtualization:ExcludedDirectories>
+        <virtualization:ExcludedDirectory>$(KnownFolder:RoamingAppData)\ProtagonistLabs</virtualization:ExcludedDirectory>
+      </virtualization:ExcludedDirectories>
+    </virtualization:FileSystemWriteVirtualization>
+    <virtualization:RegistryWriteVirtualization>
+      <virtualization:ExcludedKeys>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software</virtualization:ExcludedKey>
+      </virtualization:ExcludedKeys>
+    </virtualization:RegistryWriteVirtualization>
+  </Properties>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <rescap:Capability Name="allowElevation" />
+  </Capabilities>
+  <Applications>
+    <Application Id="Uproot" Executable="Uproot.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="${DISPLAY_NAME}" Description="${DISPLAY_NAME}" BackgroundColor="transparent"
+        Square150x150Logo="assets\Square150x150Logo.png" Square44x44Logo="assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- The path Uproot leaves in its ecosystem card (Updater.Exe). -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="Uproot.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="Uproot.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

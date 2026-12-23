@@ -31,6 +31,9 @@ Uproot lists every app on your PC the moment it opens, finds one as you type, an
 - **Buy me a pizza** in Settings, if you'd like to chip in. It's optional, and it goes toward code signing and a Steam listing.
 **1.0.7: the pizza moves out front**
 - **Buy me a pizza** has left Settings for the bottom bar of the main window, in red, with a gentle double pulse every 10 seconds. It still only opens a page in your browser, and it stays still while minimized, under your pointer, or when Windows' animations are off.
+**1.0.8: in the Microsoft Store**
+- Uproot is on its way to the **Microsoft Store**. The Store copy is updated by the Store and shares its settings with the copy from the website.
+- **1.0.9:** in the Store copy, an app's own uninstaller now runs fully outside Uproot's Store container, so the settings and files it cleans up are your real ones.
 **Also**
 - **1.0.1:** Uproot no longer closes a second after it opens when one app's icon carries a broken colour profile. A picture that can't be read is simply left blank.
 - Works with File Labs (open an app's folder), SpaceScan (see what's inside it) and Shelf (your games are marked).
