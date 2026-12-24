@@ -41,6 +41,39 @@ public static class Leftovers
         "clients", "wow6432node", "registeredapplications", "system", "software", "users", "default", "settings", "config",
     };
 
+    /// <summary>Never a leftover: a folder many things share, or anything inside Windows. An uninstaller that runs through
+    /// cmd, rundll32 or msiexec with a full path would otherwise make System32 or SysWOW64 look like the app's folder.</summary>
+    public static bool Shared(string dir)
+    {
+        dir = System.IO.Path.GetFullPath(dir); // 8.3 names, "..", forward slashes
+        return Sizes.TooBroad(dir) || Paths.Within(dir, Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+    }
+
+    // Windows' own branches of Software: nothing directly inside them is ever a leftover.
+    private static readonly HashSet<string> Protected = new(StringComparer.OrdinalIgnoreCase)
+        { "Microsoft", "Windows", "Classes", "Clients", "Policies", "RegisteredApplications", "WOW6432Node" };
+
+    /// <summary>
+    /// The only keys Uproot ever deletes, checked again right before each deletion: Software\<app>,
+    /// Software\<publisher>\<app>, or one entry of the Uninstall list, in HKCU, HKLM or HKLM's 32-bit view.
+    /// </summary>
+    public static bool Removable(string path)
+    {
+        if (path.Contains('"')) return false; // it goes on reg.exe's command line
+        var parts = path.Split('\\');
+        if (parts.Any(p => p.Length == 0) || parts.Length < 3 || !parts[1].Equals("Software", StringComparison.OrdinalIgnoreCase)) return false;
+        if (parts[0] is not ("HKEY_CURRENT_USER" or "HKEY_LOCAL_MACHINE")) return false;
+        var rest = parts[2..];
+        if (parts[0] == "HKEY_LOCAL_MACHINE" && rest[0].Equals("WOW6432Node", StringComparison.OrdinalIgnoreCase)) rest = rest[1..];
+        if (rest.Length == 5) return string.Join('\\', rest[..4]).Equals(@"Microsoft\Windows\CurrentVersion\Uninstall", StringComparison.OrdinalIgnoreCase);
+        return rest.Length switch
+        {
+            1 => !Generic.Contains(Norm(rest[0])) && !Protected.Contains(rest[0]),
+            2 => !Protected.Contains(rest[0]),
+            _ => false,
+        };
+    }
+
     public static List<Leftover> Find(InstalledApp app, IReadOnlyList<InstalledApp> stillInstalled)
     {
         var found = new List<Leftover>();
@@ -80,7 +113,7 @@ public static class Leftovers
 
         foreach (var dir in folders)
         {
-            if (!Paths.IsLocal(dir) || network.Contains(char.ToUpperInvariant(dir[0])) || Sizes.TooBroad(dir)) continue;
+            if (!Paths.IsLocal(dir) || network.Contains(char.ToUpperInvariant(dir[0])) || Shared(dir)) continue;
             if (owned.Any(p => Paths.Within(p, dir) || Paths.Within(dir, p))) continue;   // another app lives in it, or it lives in another app
             long bytes = 0;
             try { bytes = Sizes.Folder(dir, CancellationToken.None); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -108,6 +141,7 @@ public static class Leftovers
                 }
             }
         if (app.KeyPath != null && Inventory.StillThere(app)) found.Add(Key(app, app.KeyPath));
+        found.RemoveAll(f => !f.IsFolder && !Removable(f.Path));
         return found;
     }
 
@@ -125,6 +159,7 @@ public static class Leftovers
             {
                 if (item.IsFolder)
                 {
+                    if (Shared(item.Path)) { failed.Add($"{item.Path}: not an app's own folder, so it was left alone"); continue; }
                     if (!Recycle(item.Path)) { failed.Add($"{item.Path}: couldn't move it to the Recycle Bin"); continue; }
                     // the publisher's folder, now empty, goes too
                     var parent = System.IO.Path.GetDirectoryName(item.Path);
@@ -132,16 +167,26 @@ public static class Leftovers
                 }
                 else
                 {
+                    if (!Removable(item.Path)) { failed.Add($"{item.Path}: not an app's own key, so it was left alone"); continue; }
                     Directory.CreateDirectory(backups);
                     var file = System.IO.Path.Combine(backups, $"{++n:00} {Safe(item.App)}.reg");
                     using (var reg = Process.Start(new ProcessStartInfo("reg.exe", $"export \"{item.Path}\" \"{file}\" /y") { CreateNoWindow = true, UseShellExecute = false })!)
                         reg.WaitForExit();
                     if (!File.Exists(file)) { failed.Add($"{item.Path}: couldn't back it up, so it was left alone"); continue; }
                     var (hive, sub) = Reg.Parse(item.Path);
-                    hive?.DeleteSubKeyTree(sub, throwOnMissingSubKey: false);
+                    if (!Updater.Store) hive?.DeleteSubKeyTree(sub, throwOnMissingSubKey: false);
+                    else
+                    {
+                        // Inside the package the deletion would only happen in Uproot's private copy of the registry, so
+                        // Windows' own reg.exe does it outside, one key at a time.
+                        using (var reg = Uninstaller.Start(System.IO.Path.Combine(Environment.SystemDirectory, "reg.exe"), $"delete \"{item.Path}\" /f", Environment.SystemDirectory, hidden: true))
+                            reg.WaitForExit();
+                        using var left = Reg.Open(item.Path);
+                        if (left != null) failed.Add($"{item.Path}: Windows wouldn't delete it");
+                    }
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or Win32Exception)
             {
                 failed.Add($"{item.Path}: {ex.Message}");
             }

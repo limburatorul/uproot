@@ -46,6 +46,20 @@ public static class SelfTest
         Check(!Sizes.TooBroad(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Foo")), "an app folder is not");
         Check(Paths.Within("C:\\a\\b", "C:\\a") && !Paths.Within("C:\\ab", "C:\\a"), "within");
 
+        string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        Check(Leftovers.Shared(win) && Leftovers.Shared(win + "\\System32") && Leftovers.Shared(win.ToUpperInvariant() + "\\SysWOW64\\") && Leftovers.Shared("C:/Program Files/Foo/../../Windows/System32"), "nothing inside Windows is a leftover");
+        Check(!Leftovers.Shared(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Foo")), "an app's folder in AppData may be");
+
+        // the only registry keys that may be deleted
+        const string u = @"Microsoft\Windows\CurrentVersion\Uninstall";
+        foreach (var ok in new[] { @"HKEY_CURRENT_USER\Software\Foo", @"HKEY_CURRENT_USER\Software\Google\Foo", $@"HKEY_CURRENT_USER\SOFTWARE\{u}\Foo_is1",
+                     @"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Acme\Foo", $@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\{u}\{{1}}" })
+            Check(Leftovers.Removable(ok), $"may be removed: {ok}");
+        foreach (var no in new[] { @"HKEY_CURRENT_USER\Software", @"HKEY_CURRENT_USER\Software\Google", @"HKEY_CURRENT_USER\Software\Microsoft", @"HKEY_CURRENT_USER\Software\Microsoft\Office",
+                     @"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node", @"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Foo", @"HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Foo", $@"HKEY_LOCAL_MACHINE\SOFTWARE\{u}",
+                     $@"HKEY_LOCAL_MACHINE\SOFTWARE\{u}\Foo\Bar", @"HKEY_LOCAL_MACHINE\SYSTEM\Foo", @"HKEY_CURRENT_USER\Software\Acme\Foo\Bar", "HKEY_CURRENT_USER\\Software\\Foo\" /x", @"HKEY_CURRENT_USER\Software\Foo\" })
+            Check(!Leftovers.Removable(no), $"never removed: {no}");
+
         // every real icon on this PC loads without an exception escaping (1.0.0 died on a Store logo with a broken colour profile)
         try
         {
@@ -81,7 +95,7 @@ public static class SelfTest
             Directory.CreateDirectory(Path.Combine(shared, "Uproot Selftest Fake"));   // inside another (installed) app's folder
             Registry.CurrentUser.CreateSubKey(keyHkcu)!.Dispose();
             // the uninstaller: starts a child that removes the entry 3 s later, and exits immediately
-            string cmd = $"cmd.exe /c start \"\" /b cmd.exe /c \"ping -n 4 127.0.0.1 >nul & reg delete HKCU\\{key} /f >nul\"";
+            string cmd = $"{Environment.SystemDirectory}\\cmd.exe /c start \"\" /b cmd.exe /c \"ping -n 4 127.0.0.1 >nul & reg delete HKCU\\{key} /f >nul\"";
             using (var k = Registry.CurrentUser.CreateSubKey(key)!) { k.SetValue("DisplayName", name); k.SetValue("UninstallString", cmd); k.SetValue("InstallLocation", folder); }
             using (var k = Registry.CurrentUser.CreateSubKey($@"{Inventory.UninstallPath}\UprootSelftestHost")!) { k.SetValue("DisplayName", "Uproot Selftest Host"); k.SetValue("UninstallString", "x"); k.SetValue("InstallLocation", shared); }
 
@@ -98,6 +112,9 @@ public static class SelfTest
             foreach (var f in found) _log!.WriteLine($"   leftover: {f.Path} {f.SizeText}");
             Check(found.Any(f => f.IsFolder && f.Path == folder && f.Bytes == 5000), "its folder is found, with its size");
             Check(found.Any(f => !f.IsFolder && f.Path.EndsWith(keyHkcu, StringComparison.OrdinalIgnoreCase)), "its key is found");
+            Check(!found.Any(f => f.IsFolder && Paths.Within(f.Path, Environment.SystemDirectory)), "the folder of the Windows tool its uninstaller runs through is not");
+            var failed = Leftovers.Remove(found.Where(f => !f.IsFolder));
+            using (var gone = Registry.CurrentUser.OpenSubKey(keyHkcu)) Check(failed.Count == 0 && gone == null, "its key is removed");
             Check(!found.Any(f => f.Path.StartsWith(shared, StringComparison.OrdinalIgnoreCase)), "a folder inside another installed app is not");
         }
         finally

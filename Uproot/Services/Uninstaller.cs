@@ -105,9 +105,9 @@ public static class Uninstaller
     /// inside, an uninstaller's or a sister app's writes to AppData and HKCU would land in Uproot's private copy of
     /// them and never reach the real ones.
     /// </summary>
-    internal static Process Start(string file, string args, string workingFolder)
+    internal static Process Start(string file, string args, string workingFolder, bool hidden = false)
     {
-        if (!Updater.Store) return Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = false, WorkingDirectory = workingFolder })!;
+        if (!Updater.Store) return Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = false, WorkingDirectory = workingFolder, CreateNoWindow = hidden })!;
         IntPtr size = IntPtr.Zero;
         InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
         IntPtr list = Marshal.AllocHGlobal(size), policy = Marshal.AllocHGlobal(sizeof(int));
@@ -122,7 +122,7 @@ public static class Uninstaller
                 throw new Win32Exception();
             var info = new StartupInfoEx { StartupInfo = new StartupInfo { cb = Marshal.SizeOf<StartupInfoEx>() }, AttributeList = list };
             if (!CreateProcess(null, new System.Text.StringBuilder($"\"{file}\" {args}"), IntPtr.Zero, IntPtr.Zero, false,
-                    0x00080000 | 0x00000004 /* EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED */, IntPtr.Zero, workingFolder, ref info, out var started))
+                    0x00080000 | 0x00000004 /* EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED */ | (hidden ? 0x08000000u /* CREATE_NO_WINDOW */ : 0), IntPtr.Zero, workingFolder, ref info, out var started))
                 throw new Win32Exception();
             var process = Process.GetProcessById(started.ProcessId); // still suspended, so it can't be gone yet
             ResumeThread(started.Thread);

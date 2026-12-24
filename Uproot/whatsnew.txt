@@ -32,8 +32,9 @@ Uproot lists every app on your PC the moment it opens, finds one as you type, an
 **1.0.7: the pizza moves out front**
 - **Buy me a pizza** has left Settings for the bottom bar of the main window, in red, with a gentle double pulse every 10 seconds. It still only opens a page in your browser, and it stays still while minimized, under your pointer, or when Windows' animations are off.
 **1.0.8: in the Microsoft Store**
-- Uproot is on its way to the **Microsoft Store**. The Store copy is updated by the Store and shares its settings with the copy from the website.
+- Uproot is on its way to the **Microsoft Store**. The Store copy is updated by the Store.
 - **1.0.9:** in the Store copy, an app's own uninstaller now runs fully outside Uproot's Store container, so the settings and files it cleans up are your real ones.
+- **1.0.11:** a folder inside Windows is never listed as a leftover. Some uninstallers run through one of Windows' own tools, and Uproot could take that tool's folder (**System32** or **SysWOW64**) for the app's. And every registry key is checked once more right before it goes: only an app's own key or its entry in the installed apps list, never one of Windows' own.
 **Also**
 - **1.0.1:** Uproot no longer closes a second after it opens when one app's icon carries a broken colour profile. A picture that can't be read is simply left blank.
 - Works with File Labs (open an app's folder), SpaceScan (see what's inside it) and Shelf (your games are marked).
