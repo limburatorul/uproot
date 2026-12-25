@@ -35,6 +35,7 @@ Uproot lists every app on your PC the moment it opens, finds one as you type, an
 - Uproot is on its way to the **Microsoft Store**. The Store copy is updated by the Store.
 - **1.0.9:** in the Store copy, an app's own uninstaller now runs fully outside Uproot's Store container, so the settings and files it cleans up are your real ones.
 - **1.0.11:** a folder inside Windows is never listed as a leftover. Some uninstallers run through one of Windows' own tools, and Uproot could take that tool's folder (**System32** or **SysWOW64**) for the app's. And every registry key is checked once more right before it goes: only an app's own key or its entry in the installed apps list, never one of Windows' own.
+- **1.0.12:** works with **GameSqueeze**, my app that compresses installed games. With it on the same PC, a game's details offer to keep the game and compress it instead, with the room that would free when GameSqueeze has measured it. A game it already compressed shows what it really takes on the disk.
 **Also**
 - **1.0.1:** Uproot no longer closes a second after it opens when one app's icon carries a broken colour profile. A picture that can't be read is simply left blank.
 - Works with File Labs (open an app's folder), SpaceScan (see what's inside it) and Shelf (your games are marked).

@@ -5,6 +5,9 @@ using System.Text.Json.Nodes;
 
 namespace Uproot.Services;
 
+/// <summary>A game's folder as GameSqueeze knows it: compressed or not, what it takes on the disk, and what compressing would free (0 when unknown).</summary>
+public sealed record SqueezeGame(string Folder, bool Compressed, long OnDisk, long Saves);
+
 /// <summary>
 /// The folder the Protagonist Labs apps share on this PC (%APPDATA%\ProtagonistLabs, vault Ecosistem.md): Uproot
 /// writes its card, reads the others' cards for Works with and the sister links, and Shelf's games to mark them in
@@ -47,6 +50,28 @@ public static class Ecosystem
         foreach (var g in games.OfType<JsonObject>())
             if (g["name"] is JsonValue n && n.TryGetValue(out string? name) && g["installDir"] is JsonValue d && d.TryGetValue(out string? dir) && Paths.IsLocal(dir))
                 list.Add((name!, dir!.TrimEnd('\\')));
+        return list;
+    }
+
+    /// <summary>
+    /// The games GameSqueeze measured, plus Shelf's others (compressing those is offered without a figure). Local folders
+    /// only; empty without GameSqueeze.
+    /// </summary>
+    public static List<SqueezeGame> SqueezeGames(IEnumerable<(string Name, string Folder)> shelf)
+    {
+        if (Exe("gamesqueeze") == null) return [];
+        static long Bytes(JsonObject g, string key) => g[key] is JsonValue v && v.TryGetValue(out long n) && n > 0 ? n : 0;
+        var list = new List<SqueezeGame>();
+        if (Read(Path.Combine(Folder, "data", "gamesqueeze.games.json"))?["games"] is JsonArray games)
+            foreach (var g in games.OfType<JsonObject>())
+            {
+                if (g["path"] is not JsonValue p || !p.TryGetValue(out string? dir) || !Paths.IsLocal(dir) || dir!.TrimEnd('\\').Length < 4) continue;
+                bool compressed = g["compressed"] is JsonValue c && c.TryGetValue(out bool done) && done;
+                long size = Bytes(g, "size"), estimate = Bytes(g, "estimate");
+                list.Add(new(dir.TrimEnd('\\'), compressed, Bytes(g, "onDisk"), !compressed && estimate > 0 && estimate < size ? size - estimate : 0));
+            }
+        var known = list.Select(g => g.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        list.AddRange(shelf.Where(s => s.Folder.Length >= 4 && known.Add(s.Folder)).Select(s => new SqueezeGame(s.Folder, false, 0, 0)));
         return list;
     }
 

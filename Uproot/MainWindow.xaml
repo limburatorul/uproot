@@ -318,6 +318,9 @@
                                 <TextBlock x:Name="DSpaceScanLine" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed">
                                     <Hyperlink Click="SpaceScan_Click">See what's inside with SpaceScan</Hyperlink>
                                 </TextBlock>
+                                <TextBlock x:Name="DSqueezeLine" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed">
+                                    <Hyperlink Click="Squeeze_Click"><Run x:Name="DSqueezeText" /></Hyperlink>
+                                </TextBlock>
                                 <TextBlock Style="{StaticResource Label}" Text="Uninstall command" x:Name="DCommandLabel" />
                                 <TextBox x:Name="DCommand" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" FontSize="12" Padding="8,6"
                                          Background="{DynamicResource Field}" BorderBrush="{DynamicResource Divider}" Foreground="{DynamicResource TextSecondary}"

@@ -70,6 +70,7 @@ public static class SelfTest
         }
         catch (Exception ex) { Check(false, $"icons of this PC's apps load: {ex.GetType().Name} {ex.Message}"); }
 
+        Squeeze();
         FakeApp();
         _log.WriteLine(_failed == 0 ? "ALL OK" : $"{_failed} FAILED");
         _log.Dispose();
@@ -124,6 +125,34 @@ public static class SelfTest
             Registry.CurrentUser.DeleteSubKeyTree(keyHkcu, false);
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
             if (Directory.Exists(shared)) Directory.Delete(shared, true);
+        }
+    }
+
+    /// <summary>GameSqueeze's games, read from a shared folder of our own: nothing without it, odd entries skipped, Shelf's added once.</summary>
+    private static void Squeeze()
+    {
+        string real = Ecosystem.Folder, temp = Path.Combine(Path.GetTempPath(), "uproot-selftest-shared");
+        try
+        {
+            Ecosystem.Folder = temp;
+            Directory.CreateDirectory(Path.Combine(temp, "apps"));
+            Directory.CreateDirectory(Path.Combine(temp, "data"));
+            File.WriteAllText(Path.Combine(temp, "data", "gamesqueeze.games.json"), """
+                {"schema":1,"games":[{"path":"C:\\G\\Done","size":9000000000,"onDisk":5000000000,"compressed":true,"estimate":null},
+                {"path":"C:\\G\\Could\\","size":9000000000,"onDisk":9000000000,"compressed":false,"estimate":6000000000},
+                {"path":"\\\\host\\share\\Game","size":9,"estimate":1},{"path":"C:\\","size":9,"estimate":1},{"path":7},"x",null]}
+                """);
+            var shelf = new[] { ("Could", @"c:\g\could"), ("Other", @"C:\G\Other") };
+            Check(Ecosystem.SqueezeGames(shelf).Count == 0, "no games to compress without GameSqueeze");
+            File.WriteAllText(Path.Combine(temp, "apps", "gamesqueeze.json"), new System.Text.Json.Nodes.JsonObject { ["schema"] = 1, ["exe"] = Environment.ProcessPath }.ToJsonString());
+            var games = Ecosystem.SqueezeGames(shelf);
+            Check(games.SequenceEqual([new(@"C:\G\Done", true, 5000000000, 0), new(@"C:\G\Could", false, 9000000000, 3000000000), new(@"C:\G\Other", false, 0, 0)]),
+                $"GameSqueeze's games and Shelf's others, once each: {string.Join("; ", games)}");
+        }
+        finally
+        {
+            Ecosystem.Folder = real;
+            if (Directory.Exists(temp)) Directory.Delete(temp, true);
         }
     }
 

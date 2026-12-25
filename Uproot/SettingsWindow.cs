@@ -67,6 +67,7 @@ public sealed class SettingsWindow : GlassWindow
             ("filelabs", "File Labs", " · opens an app's folder when you click its location", " · would open an app's folder when you click its location"),
             ("spacescan", "SpaceScan", " · shows what's inside an app's folder, biggest first", " · would show what's inside an app's folder, biggest first"),
             ("shelf", "Shelf", " · games from your Shelf library are marked in the list", " · would mark the games from your Shelf library in the list"),
+            ("gamesqueeze", "GameSqueeze", " · compresses a game you'd rather keep, from its details", " · would compress a game you'd rather keep than uninstall"),
         };
         foreach (var s in sisters)
             if (Ecosystem.Exe(s.Id) is { } exe) Line(Link(s.Name, () => Start(exe, "")), s.Does);

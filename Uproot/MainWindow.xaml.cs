@@ -64,7 +64,11 @@ public partial class MainWindow : Window
         });
         var shelf = Task.Run(Ecosystem.ShelfGames);
         var apps = (await desktop).Concat(await store).ToList();
-        foreach (var (name, folder) in await shelf)
+        var games = await shelf;
+        foreach (var game in await Task.Run(() => Ecosystem.SqueezeGames(games)))
+            foreach (var app in apps.Where(a => Paths.IsLocal(a.InstallLocation) && Paths.Within(a.InstallLocation!, game.Folder)))
+                app.Squeeze = game;
+        foreach (var (name, folder) in games)
             foreach (var app in apps.Where(a => Paths.IsLocal(a.InstallLocation) && Paths.Within(a.InstallLocation!, folder)))
                 app.ShelfGame = name;
         AppLog.Write($"Listed {apps.Count} apps in {watch.ElapsedMilliseconds} ms");
@@ -271,12 +275,15 @@ public partial class MainWindow : Window
         DSize.Text = a.MeasuredBytes is { } m
             ? Format.Size(m + (a.DataBytes ?? 0)) + (a.DataBytes is > 0 ? $" ({Format.Size(m)} app, {Format.Size(a.DataBytes.Value)} data)" : "")
             : a.EstimatedBytes is { } est ? $"{Format.Size(est)}, as its installer declared" : "Not known";
+        if (a.Squeeze is { Compressed: true, OnDisk: > 0 } packed) DSize.Text += $", {Format.Size(packed.OnDisk)} on the disk since GameSqueeze compressed it";
         Row(DVersionLabel, DVersion, a.Version);
         Row(DInstalledLabel, DInstalled, a.Installed?.ToString("d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture));
         bool folder = Paths.IsLocal(a.InstallLocation);
         DLocationLabel.Visibility = DLocationLine.Visibility = folder ? Visibility.Visible : Visibility.Collapsed;
         DLocationText.Text = a.InstallLocation ?? "";
         DSpaceScanLine.Visibility = folder && Ecosystem.Exe("spacescan") != null ? Visibility.Visible : Visibility.Collapsed;
+        DSqueezeLine.Visibility = a.Squeeze is { Compressed: false } ? Visibility.Visible : Visibility.Collapsed;
+        DSqueezeText.Text = a.Squeeze is { Saves: > 0 and var saves } ? $"Or keep it and free about {Format.Size(saves)} with GameSqueeze" : "Or keep it in less room with GameSqueeze";
         var command = Uninstaller.CommandFor(a, Settings.Quiet);
         DCommandLabel.Visibility = DCommand.Visibility = command != null ? Visibility.Visible : Visibility.Collapsed;
         DCommand.Text = command ?? "";
@@ -304,6 +311,13 @@ public partial class MainWindow : Window
     {
         if (AppList.SelectedItem is InstalledApp { InstallLocation: { } dir } && Ecosystem.Exe("spacescan") is { } exe)
             SettingsWindow.Start(exe, $"\"{dir.TrimEnd('\\')}\"");
+    }
+
+    /// <summary>GameSqueeze on this game (its card's "open-game" command); compressing it is a click there.</summary>
+    private void Squeeze_Click(object sender, RoutedEventArgs e)
+    {
+        if (AppList.SelectedItem is InstalledApp { Squeeze: { } game } && Ecosystem.Exe("gamesqueeze") is { } exe)
+            SettingsWindow.Start(exe, $"--game \"{game.Folder}\"");
     }
 
     // --- uninstalling ---

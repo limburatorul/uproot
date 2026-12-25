@@ -50,6 +50,7 @@ public sealed class InstalledApp : INotifyPropertyChanged
     public ImageSource? Icon { get => _icon; set { _icon = value; Changed(); } }
     public bool IsChecked { get => _checked; set { if (_checked == value) return; _checked = value; Changed(); } }
     public string? ShelfGame { get => _shelfGame; set { _shelfGame = value; Changed(); Changed(nameof(IsShelfGame)); } }
+    public SqueezeGame? Squeeze { get; set; }
     public bool IsShelfGame => _shelfGame != null;
     public bool HasIssue => Issue != Issue.None;
     public string IssueTag => Issue switch { Issue.DriveGone => "Drive not connected", Issue.FilesGone => "Files deleted", Issue.NoUninstaller => "No uninstaller", _ => "" };
