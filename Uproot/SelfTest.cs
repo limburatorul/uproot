@@ -17,6 +17,10 @@ public static class SelfTest
     {
         _log = new StreamWriter(Path.Combine(Path.GetTempPath(), "uproot-selftest.txt")) { AutoFlush = true };
 
+        // the text box's own menu takes the app's ContextMenu style, from the real App.xaml resources
+        App.StyleTextMenus(System.Windows.Application.Current.Resources);
+        Check(System.Windows.Application.Current.Resources.Keys.OfType<Type>().Count(t => t.Name is "EditorContextMenu" or "EditorMenuItem") == 2, "the text box menu is themed");
+
         // command lines
         Check(Commands.Split("\"C:\\x y\\unins000.exe\" /SILENT") == ("C:\\x y\\unins000.exe", "/SILENT"), "quoted command");
         Check(Commands.Split("MsiExec.exe /X{1}") == ("MsiExec.exe", "/X{1}"), "bare command");
@@ -72,6 +76,7 @@ public static class SelfTest
 
         Squeeze();
         FakeApp();
+        Task.Run(UpdateDownloads).GetAwaiter().GetResult(); // off the UI thread, like FakeApp's uninstaller
         _log.WriteLine(_failed == 0 ? "ALL OK" : $"{_failed} FAILED");
         _log.Dispose();
         return _failed;
@@ -153,6 +158,89 @@ public static class SelfTest
         {
             Ecosystem.Folder = real;
             if (Directory.Exists(temp)) Directory.Delete(temp, true);
+        }
+    }
+
+    private static void UpdateDownloads()
+    {        string keep = Updater.Folder;
+        Updater.Folder = Path.Combine(Path.GetTempPath(), "upd-selftest-" + Guid.NewGuid().ToString("N"));
+        var upBody = new byte[200_000];
+        new Random(5).NextBytes(upBody);
+        string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(upBody)).ToLowerInvariant();
+        int hits = 0;
+        var upProbe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        upProbe.Start(); int upPort = ((System.Net.IPEndPoint)upProbe.LocalEndpoint).Port; upProbe.Stop();
+        var upServer = new System.Net.HttpListener();
+        upServer.Prefixes.Add($"http://localhost:{upPort}/");
+        upServer.Start();
+        _ = Task.Run(async () =>
+        {
+            while (upServer.IsListening)
+            {
+                var c = await upServer.GetContextAsync();
+                Interlocked.Increment(ref hits);
+                c.Response.StatusCode = c.Request.Url!.AbsolutePath == "/busy" ? 503 : 200;
+                c.Response.ContentLength64 = upBody.Length;
+                await c.Response.OutputStream.WriteAsync(upBody);
+                c.Response.Close();
+            }
+        });
+        Updater.Release At(int v, string digest, string path = "file") => new(new Version(9, 9, v), $"v9.9.{v}", "", $"http://localhost:{upPort}/{path}", upBody.Length, digest);
+        void Fetched(Updater.Release r) => Updater.Fetch(r).GetAwaiter().GetResult();
+        bool Fails(Action a) { try { a(); return false; } catch (Exception e) when (e is IOException or System.Net.Http.HttpRequestException or UnauthorizedAccessException) { return true; } }
+        try
+        {
+            var r1 = At(1, sha);
+            var both = new[] { Updater.Fetch(r1), Updater.Fetch(r1) };
+            Task.WaitAll(both);
+            Check(hits == 1, "update: two checks at once download once");
+            Check(File.ReadAllBytes(Updater.FileFor(r1)).SequenceEqual(upBody) && !File.Exists(Updater.FileFor(r1) + ".part") && Updater.Waiting == r1, "update: found, downloaded without a question, offered");
+            Fetched(r1);
+            Check(hits == 1, "update: the next check does not download again");
+            Updater.Waiting = null; // as after a restart
+            Fetched(r1);
+            Check(Updater.Waiting == r1 && hits == 1, "update: after a restart the file on the disk is used");
+            Updater.Dismiss(r1);
+            Check(Updater.Waiting == r1 && File.Exists(Updater.FileFor(r1)), "update: after Later it stays offered");
+            Check(Updater.Dismissed(r1) && !Updater.Dismissed(At(2, r1.Sha256!)), "update: Later folds this version only, a newer one comes back whole");
+
+            var bad = At(2, new string('0', 64));
+            Check(Fails(() => Fetched(bad)) && !File.Exists(Updater.FileFor(bad)) && !File.Exists(Updater.FileFor(bad) + ".part") && Updater.Waiting != bad, "update: a wrong checksum is deleted, never offered");
+            Check(File.Exists(Updater.FileFor(r1)), "update: a failed newer download keeps the one already offered");
+
+            var r3 = At(3, sha, "busy");
+            Check(Fails(() => Fetched(r3)) && !File.Exists(Updater.FileFor(r3)), "update: a failed download leaves nothing");
+            r3 = At(3, sha);
+            Fetched(r3);
+            Check(Updater.Waiting == r3, "update: and is tried again at the next check");
+            Check(!File.Exists(Updater.FileFor(r1)), "update: the other version's file is removed");
+
+            using (var held = Updater.Hold(Updater.FileFor(r3), r3))
+                Check(Fails(() => File.WriteAllText(Updater.FileFor(r3), "x")) && Fails(() => File.Delete(Updater.FileFor(r3)))
+                      && Fails(() => File.Move(Updater.FileFor(r3), Updater.FileFor(r3) + "x")) && Fails(() => Directory.Move(Updater.Folder, Updater.Folder + "x")),
+                      "update: while checked and held, nobody can write, delete, rename it or its folder");
+            System.Diagnostics.Process child;
+            using (var held = Updater.Hold(Updater.FileFor(r3), r3)) // as cmd.exe gets it from InstallAndRestart
+                child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "ping.exe"), "-n 6 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true })!;
+            Check(Fails(() => File.WriteAllText(Updater.FileFor(r3), "x")), "update: the script's process keeps the file held after we let go");
+            child.Kill(); child.WaitForExit();
+
+            var changed = (byte[])upBody.Clone();
+            changed[1000] ^= 1;
+            File.WriteAllBytes(Updater.FileFor(r3), changed);
+            Check(Fails(() => Updater.Hold(Updater.FileFor(r3), r3).Dispose()) && !File.Exists(Updater.FileFor(r3)) && Updater.Waiting == null,
+                  "update: a file changed after the download is deleted, not run");
+            int before = hits;
+            Fetched(r3);
+            Check(Updater.Waiting == r3 && hits == before + 1, "update: and downloaded again");
+            Check(!Updater.Folder.Contains(@"AppData\Roaming"), "update: the folder is not under Roaming, which Backup Labs saves");
+        }
+        finally
+        {
+            upServer.Stop();
+            Updater.Waiting = null;
+            try { Directory.Delete(Updater.Folder, true); } catch (IOException) { }
+            Updater.Folder = keep;
         }
     }
 

@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using Uproot.Services;
 
 namespace Uproot;
@@ -6,6 +7,16 @@ namespace Uproot;
 public partial class App : Application
 {
     private Mutex? _singleInstance;
+
+    /// <summary>A text box's own Cut/Copy/Paste menu is a private kind of ContextMenu, which the style for ContextMenu
+    /// doesn't reach: it gets the same style under its own name.</summary>
+    internal static void StyleTextMenus(ResourceDictionary styles)
+    {
+        var menu = (Style)styles[typeof(ContextMenu)];
+        foreach (var (kind, like) in new[] { ("EditorContextMenu", menu), ("EditorMenuItem", (Style)menu.Resources[typeof(MenuItem)]) })
+            if (typeof(TextBox).Assembly.GetType($"System.Windows.Documents.TextEditorContextMenu+{kind}") is { } type)
+                styles[type] = new Style(type, like);
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -21,6 +32,7 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += (_, args) => AppLog.Write($"Error in background work: {args.Exception}");
 
         base.OnStartup(e);
+        StyleTextMenus(Resources);
         MainWindow = new MainWindow();
         MainWindow.Show();
         WhatsNewWindow.OpenOnceAfterUpdate();

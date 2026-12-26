@@ -39,3 +39,6 @@ Uproot lists every app on your PC the moment it opens, finds one as you type, an
 **Also**
 - **1.0.1:** Uproot no longer closes a second after it opens when one app's icon carries a broken colour profile. A picture that can't be read is simply left blank.
 - Works with File Labs (open an app's folder), SpaceScan (see what's inside it) and Shelf (your games are marked).
+**1.0.13: updates that wait for you**
+- A new version downloads by itself and is checked. A small bar above the list says it is ready, with **Install and restart** or **Later**.
+- Not now? After **Later**, a small **Install version** button stays there, and in Settings, until you install it.

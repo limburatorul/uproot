@@ -172,10 +172,13 @@
             <Border x:Name="UpdateBar" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource AccentDim}" CornerRadius="{DynamicResource CardRadius}"
                     Padding="14,8" Margin="0,0,0,12">
                 <DockPanel>
-                    <Button DockPanel.Dock="Right" Content="Later" Click="UpdateLater_Click" Margin="8,0,0,0" Padding="12,5" />
+                    <Button x:Name="UpdateLater" DockPanel.Dock="Right" Content="Later" Click="UpdateLater_Click" Margin="8,0,0,0" Padding="12,5" Background="Transparent" />
                     <Button x:Name="UpdateInstall" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Install and restart" Click="UpdateInstall_Click" Padding="12,5" />
-                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE896;" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,10,0" />
-                    <TextBlock x:Name="UpdateText" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <TextBlock x:Name="UpdateGlyph" DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE896;" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <StackPanel x:Name="UpdateWords" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <TextBlock x:Name="UpdateText" TextWrapping="Wrap" />
+                        <TextBlock x:Name="UpdateNotes" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                    </StackPanel>
                 </DockPanel>
             </Border>
 

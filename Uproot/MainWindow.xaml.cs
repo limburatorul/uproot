@@ -433,7 +433,7 @@ public partial class MainWindow : Window
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        new SettingsWindow(CheckNow).ShowDialog();
+        new SettingsWindow(CheckNow, InstallWaiting).ShowDialog();
         _view?.Refresh();
         Counts();
         ShowDetails();
@@ -488,9 +488,39 @@ public partial class MainWindow : Window
 
     private async Task CheckQuietly()
     {
-        if (!Settings.AutoUpdate || _update != null) return;
-        try { ShowUpdate(await Updater.Check(manual: false)); }
-        catch (Exception ex) when (Updater.Failed(ex)) { } // tried again next hour
+        if (!Settings.AutoUpdate) return;
+        Updater.Release? release;
+        try { release = await Updater.Check(manual: false); }
+        catch (Exception ex) when (Updater.Failed(ex)) { return; } // tried again next hour
+        if (release == null) return; // nothing newer, or "Later": what is already offered stays
+        // Downloaded in silence, then said in the bar. A release without a published checksum,
+        // or a build run from source, is only offered in the bar, as before.
+        if (release.Sha256 == null || Updater.FromSource) { ShowUpdate(release); return; }
+        try
+        {
+            await Updater.Fetch(release);
+            ShowUpdate(release);
+        }
+        catch (Exception ex) when (Updater.Failed(ex) || ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Write($"Uproot {release.Version} not downloaded, trying again at the next check: {ex.Message}");
+        }
+    }
+
+    private async void InstallWaiting()
+    {
+        if (Updater.Waiting is not { } release || _busy) return;
+        try
+        {
+            Updater.InstallAndRestart(release, Updater.FileFor(release));
+            Application.Current.Shutdown();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            AppLog.Write($"Uproot {release.Version} not installed: {ex.Message}");
+            await CheckQuietly(); // downloads it again
+            ShowUpdate(release, $"Update not installed. {ex.Message}");
+        }
     }
 
     private async Task<string> CheckNow()
@@ -505,30 +535,49 @@ public partial class MainWindow : Window
         catch (Exception ex) when (Updater.Failed(ex)) { return Updater.CheckFailed; }
     }
 
-    private void ShowUpdate(Updater.Release? release)
+    /// <summary>The bar above the list. A downloaded version stays here until installed: whole at first, folded to
+    /// one small button after "Later". A newer version comes back whole.</summary>
+    private void ShowUpdate(Updater.Release? release, string? problem = null)
     {
         _update = release;
         UpdateBar.Visibility = release == null ? Visibility.Collapsed : Visibility.Visible;
-        if (release != null) UpdateText.Text = $"Uproot {release.Version} is available.";
+        if (release == null) return;
+        bool ready = Updater.Waiting?.Version == release.Version;
+        bool folded = ready && problem == null && Updater.Dismissed(release);
+        UpdateText.Text = problem ?? (ready ? $"Version {release.Version} is ready" : $"Uproot {release.Version} is available.");
+        UpdateNotes.Text = Updater.Summary(release.Notes);
+        UpdateNotes.Visibility = ready && problem == null ? Visibility.Visible : Visibility.Collapsed;
+        UpdateGlyph.Visibility = UpdateWords.Visibility = UpdateLater.Visibility = folded ? Visibility.Collapsed : Visibility.Visible;
+        UpdateInstall.Content = folded ? $"Install version {release.Version}" : "Install and restart";
+        UpdateInstall.SetResourceReference(StyleProperty, folded ? typeof(Button) : "PrimaryButton");
+        UpdateInstall.IsEnabled = true;
+        UpdateBar.Padding = folded ? new Thickness(0) : new Thickness(14, 8, 14, 8);
+        if (folded) UpdateBar.Background = Brushes.Transparent;
+        else UpdateBar.SetResourceReference(Border.BackgroundProperty, "AccentDim");
     }
 
-    private void UpdateLater_Click(object sender, RoutedEventArgs e)
+    private void UpdateLater_Click(object sender, RoutedEventArgs e) => Later();
+
+    private void Later()
     {
-        if (_update != null) Updater.Dismiss(_update);
-        UpdateBar.Visibility = Visibility.Collapsed;
+        if (_update == null) return;
+        Updater.Dismiss(_update);
+        if (Updater.Waiting?.Version == _update.Version) ShowUpdate(_update);
+        else UpdateBar.Visibility = Visibility.Collapsed;
     }
 
     private async void UpdateInstall_Click(object sender, RoutedEventArgs e)
     {
         if (_update == null || _busy) return;
+        if (Updater.Waiting?.Version == _update.Version) { InstallWaiting(); return; } // downloaded: no progress, no wait
         UpdateInstall.IsEnabled = false;
         try
         {
             var file = await Updater.Download(_update, new Progress<double>(p => UpdateText.Text = $"Downloading Uproot {_update.Version}… {p:P0}"), CancellationToken.None);
-            Updater.InstallAndRestart(file);
+            Updater.InstallAndRestart(_update, file);
             Application.Current.Shutdown();
         }
-        catch (Exception ex) when (Updater.Failed(ex) || ex is IOException)
+        catch (Exception ex) when (Updater.Failed(ex) || ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             UpdateText.Text = $"Couldn't download the update: {ex.Message}";
             UpdateInstall.IsEnabled = true;

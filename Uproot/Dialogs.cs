@@ -79,7 +79,7 @@ public sealed class Ask : GlassWindow
         if (yes != null) buttons.Add(MakeButton(yes, true, (_, _) => { _yes = true; Close(); }));
         buttons.Add(MakeButton(no, yes == null, (_, _) => Close()));
         Body(words, buttons.ToArray());
-        Loaded += (_, _) => buttons[0].Focus();
+        Loaded += (_, _) => buttons[^1].Focus(); // the safe answer: every question here is before removing something
     }
 
     public static bool Confirm(string title, string text, string yes, string no = "Cancel")

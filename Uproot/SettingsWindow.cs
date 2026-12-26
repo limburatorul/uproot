@@ -13,7 +13,7 @@ public sealed class SettingsWindow : GlassWindow
     private readonly StackPanel _page = new();
     private StackPanel _card = new();
 
-    public SettingsWindow(Func<Task<string>> checkNow) : base("Settings — Uproot", 620, 720)
+    public SettingsWindow(Func<Task<string>> checkNow, Action install) : base("Settings — Uproot", 620, 720)
     {
         MinWidth = 480; MinHeight = 400;
 
@@ -28,12 +28,17 @@ public sealed class SettingsWindow : GlassWindow
         Section("Updates");
         if (!Updater.Store) Option("Check for updates automatically", "A few seconds after Uproot opens, then every hour while it's open.", Settings.AutoUpdate, v => Settings.AutoUpdate = v);
         var result = Dim("");
-        var check = MakeButton("Check now", false, async (s, _) =>
+        // a downloaded version stays offered here, on the same button, until it is installed
+        static string Label() => Updater.Waiting is { } w ? $"Install version {w.Version}" : "Check now";
+        var check = MakeButton(Label(), false, async (s, _) =>
         {
-            ((Button)s).IsEnabled = false;
+            var button = (Button)s;
+            if (Updater.Waiting != null) { Close(); install(); return; }
+            button.IsEnabled = false;
             result.Text = "Checking…";
             result.Text = await checkNow();
-            ((Button)s).IsEnabled = true;
+            button.Content = Label();
+            button.IsEnabled = true;
         });
         check.HorizontalAlignment = HorizontalAlignment.Left;
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };

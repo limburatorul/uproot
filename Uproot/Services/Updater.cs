@@ -13,8 +13,9 @@ namespace Uproot.Services;
 //     automatic one stays quiet and tries again next hour;
 //   • "Later" silences that one version for this session only, and a manual check ignores it, because
 //     asking explicitly deserves an answer;
-//   • updating downloads the release's installer, checks its size and SHA-256 against what GitHub
-//     published for the asset, then hands off to a detached one-shot .cmd and quits: nothing in this
+//   • the automatic check downloads a newer installer by itself, into %TEMP%\ProtagonistLabs, checks its
+//     size and SHA-256 against what GitHub published for the asset, and only then says it is ready;
+//   • installing checks the file again, keeps it open against changes and hands off to a detached one-shot .cmd and quits: nothing in this
 //     process can outlive the installer that is about to overwrite it. The script waits for this PID,
 //     runs the installer silently, and starts the app again.
 public static class Updater
@@ -62,7 +63,7 @@ public static class Updater
         if (Store) return null;
         var release = await Latest();
         if (release == null) return null;
-        if (release.Version <= Current) return null;
+        if (release.Version <= Current) { Clean(); return null; }
         if (!manual && release.Tag == _dismissed) return null; // "Later" must not become a nag
         return release;
     }
@@ -93,61 +94,167 @@ public static class Updater
 
     public static void Dismiss(Release release) => _dismissed = release.Tag;
 
-    /// <summary>Downloads the installer, reporting 0..1 progress. Returns its path.</summary>
-    public static async Task<string> Download(Release release, IProgress<double>? progress, CancellationToken token)
+    /// <summary>"Later" was said to this one: its offer folds to one small entry.</summary>
+    public static bool Dismissed(Release release) => release.Tag == _dismissed;
+
+    /// <summary>One line of the release notes for the bar: the first that isn't a heading.</summary>
+    public static string Summary(string notes)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"Uproot-{release.Version}{(Portable ? "" : "-setup")}.exe");
-        using (var response = await Http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, token))
-        {
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength ?? release.AssetSize;
-            using var source = await response.Content.ReadAsStreamAsync(token);
-            using var file = File.Create(path);
-            var buffer = new byte[128 * 1024];
-            long done = 0;
-            int n;
-            while ((n = await source.ReadAsync(buffer, token)) > 0)
-            {
-                await file.WriteAsync(buffer.AsMemory(0, n), token);
-                done += n;
-                progress?.Report(total > 0 ? (double)done / total : 0);
-            }
-        }
-        // Size check: a truncated download would otherwise be run as an installer.
-        var length = new FileInfo(path).Length;
-        if (length != release.AssetSize)
-        {
-            File.Delete(path);
-            throw new IOException($"Download is {Format.Size(length)}, expected {Format.Size(release.AssetSize)}");
-        }
-        // The size catches a cut-off download; the checksum catches everything else. This file is about
-        // to be run as an installer, so one that differs from what was published never is.
-        if (release.Sha256 != null)
-        {
-            string actual;
-            using (var file = File.OpenRead(path)) actual = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file));
-            if (!actual.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(path);
-                throw new IOException("The download doesn't match the checksum GitHub published for it");
-            }
-        }
-        return path;
+        var line = notes.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l != "" && !l.StartsWith('#'))?
+            .TrimStart('-', '*', ' ').Replace("**", "").Replace("`", "") ?? "See what's new in the app after it restarts.";
+        return line.Length > 140 ? line[..137].TrimEnd() + "..." : line;
     }
 
-    /// <summary>Hands off to a detached script and returns; the caller then quits so the installer can replace us.</summary>
-    public static void InstallAndRestart(string installer)
+    // --- the downloaded file: it can wait for days in a folder other programs of this user can write to ---
+
+    /// <summary>Not under %APPDATA%\ProtagonistLabs: Backup Labs backs that folder up.</summary>
+    internal static string Folder = Path.Combine(Path.GetTempPath(), "ProtagonistLabs", "Uproot");
+
+    /// <summary>A build run from source (dotnet build leaves the .dll beside the .exe; a release is one file)
+    /// downloads nothing by itself.</summary>
+    public static bool FromSource => File.Exists(Path.Combine(AppContext.BaseDirectory, "Uproot.dll"));
+
+    /// <summary>The version downloaded, checked and offered for installing; null when there is none.</summary>
+    public static Release? Waiting { get; internal set; }
+
+    private static readonly SemaphoreSlim Gate = new(1, 1); // never two downloads at once
+
+    public static string FileFor(Release r) => Path.Combine(Folder, $"Uproot-{r.Version}{(Portable ? "" : "-setup")}.exe");
+
+    /// <summary>The automatic check's step: downloads in silence (or finds the file already there).</summary>
+    public static async Task Fetch(Release r)
     {
-        var exe = Environment.ProcessPath;
-        var script = Path.Combine(Path.GetTempPath(), $"uproot-update-{Environment.ProcessId}.cmd");
-        File.WriteAllText(script, $"""
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+        await Download(r, null, limit.Token);
+        Waiting = r;
+    }
+
+    private static bool Matches(FileStream file, Release r) =>
+        file.Length == r.AssetSize && (r.Sha256 == null || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)).Equals(r.Sha256, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Removes downloads of other versions. Only our own file names: this process may be elevated and the
+    /// folder is the user's to redirect.</summary>
+    public static void Clean(string? keep = null)
+    {
+        if (!Directory.Exists(Folder)) return;
+        foreach (var file in Directory.GetFiles(Folder, "Uproot-*").Concat(Directory.GetFiles(Folder, "update-*.cmd")))
+            if (!file.Equals(keep, StringComparison.OrdinalIgnoreCase))
+                try { File.Delete(file); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // still held: next time
+    }
+
+    /// <summary>Opens the file so that nobody can write, delete or rename it, and checks it through that same handle.
+    /// The handle is inheritable: the script that runs the setup gets it and keeps it after this process ends.
+    /// A file that no longer matches is deleted, never run.</summary>
+    internal static FileStream Hold(string path, Release r)
+    {
+        FileStream? file = null;
+        try
+        {
+            file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Inheritable);
+            if (Matches(file, r)) return file;
+            file.Dispose();
+            File.Delete(path);
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        Waiting = null;
+        _dismissed = null; // so the next check downloads it again, "Later" or not
+        throw new IOException("The downloaded update was changed or removed, so it wasn't run. It will be downloaded again.");
+    }
+
+    /// <summary>Where the open file really is: a junction above it, swapped after the check, would otherwise lead the
+    /// same path elsewhere.</summary>
+    private static string Real(FileStream file)
+    {
+        var name = new System.Text.StringBuilder(1024);
+        if (GetFinalPathNameByHandle(file.SafeFileHandle, name, name.Capacity, 0) is 0 or >= 1024) throw new IOException("Couldn't resolve the update's path");
+        string path = name.ToString();
+        return path.StartsWith(@"\\?\UNC\") ? @"\\" + path[8..] : path.StartsWith(@"\\?\") ? path[4..] : path;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder path, int length, uint flags);
+
+    /// <summary>Downloads the installer, reporting 0..1 progress, unless it is already here and matches. Returns its path.</summary>
+    public static async Task<string> Download(Release release, IProgress<double>? progress, CancellationToken token)
+    {
+        await Gate.WaitAsync(token);
+        try
+        {
+            var path = FileFor(release);
+            Directory.CreateDirectory(Folder);
+            if (File.Exists(path))
+            {
+                using var have = File.OpenRead(path);
+                if (Matches(have, release)) { Clean(keep: path); return path; }
+            }
+            var part = path + ".part"; // renamed only when its size and checksum are right
+            using (var response = await Http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, token))
+            {
+                response.EnsureSuccessStatusCode();
+                var total = response.Content.Headers.ContentLength ?? release.AssetSize;
+                using var source = await response.Content.ReadAsStreamAsync(token);
+                using var file = File.Create(part);
+                var buffer = new byte[128 * 1024];
+                long done = 0;
+                int n;
+                while ((n = await source.ReadAsync(buffer, token)) > 0)
+                {
+                    await file.WriteAsync(buffer.AsMemory(0, n), token);
+                    done += n;
+                    progress?.Report(total > 0 ? (double)done / total : 0);
+                }
+            }
+            // Size check: a truncated download would otherwise be run as an installer.
+            var length = new FileInfo(part).Length;
+            if (length != release.AssetSize)
+            {
+                File.Delete(part);
+                throw new IOException($"Download is {Format.Size(length)}, expected {Format.Size(release.AssetSize)}");
+            }
+            // The size catches a cut-off download; the checksum catches everything else. This file is about
+            // to be run as an installer, so one that differs from what was published never is.
+            bool good;
+            using (var file = File.OpenRead(part)) good = Matches(file, release);
+            if (!good)
+            {
+                File.Delete(part);
+                throw new IOException("The download doesn't match the checksum GitHub published for it");
+            }
+            File.Move(part, path, overwrite: true);
+            Clean(keep: path); // only now: a download that failed leaves the one already offered where it is
+            return path;
+        }
+        finally { Gate.Release(); }
+    }
+
+    /// <summary>Hands off to a detached script and returns; the caller then quits so the installer can replace us.
+    /// The setup is checked again here, and it and the script stay open, read-only to everyone, for as long as the
+    /// script runs (it inherits the handles): neither can be swapped between the check and the start.</summary>
+    public static void InstallAndRestart(Release release, string downloaded)
+    {
+        using var setup = Hold(downloaded, release);
+        var exe = Environment.ProcessPath!;
+        var script = Path.Combine(Folder, $"update-{Environment.ProcessId}.cmd");
+        // no "del" of itself at the end: it is held open; the next download or check removes it
+        var text = $"""
             @echo off
             :wait
             tasklist /FI "PID eq {Environment.ProcessId}" | find "{Environment.ProcessId}" >nul && (timeout /t 1 /nobreak >nul & goto wait)
-            {(Portable ? $"move /y \"{installer}\" \"{exe}\" >nul" : $"\"{installer}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART")}
-            start "" "{exe}"
-            del "%~f0"
-            """);
-        Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{script}\"") { CreateNoWindow = true, UseShellExecute = false });
+            {(Portable ? "copy /y \"%UPDATE_SETUP%\" \"%UPDATE_APP%\" >nul" : "\"%UPDATE_SETUP%\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART")}
+            start "" /d "%UPDATE_FOLDER%" "%UPDATE_APP%"
+            """;
+        File.WriteAllText(script, text);
+        using var held = new FileStream(script, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Inheritable);
+        if (new StreamReader(held).ReadToEnd() != text) throw new IOException("The update script was changed before it could run");
+        // /d: no AutoRun commands from the user's registry; System32 as the folder, so tasklist and find are Windows' own
+        // The paths go in the environment: cmd reads a script in its own code page, so a user name with diacritics in the text would be lost.
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), $"/d /c \"{Real(held)}\"")
+            { CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory };
+        start.Environment["UPDATE_SETUP"] = Real(setup);
+        start.Environment["UPDATE_APP"] = exe;
+        start.Environment["UPDATE_FOLDER"] = Path.GetDirectoryName(exe);
+        Process.Start(start);
     }
 }
